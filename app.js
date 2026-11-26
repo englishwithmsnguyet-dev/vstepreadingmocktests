@@ -720,8 +720,7 @@ const ALLOWED_CLASSES = [
     { code: 'CB213', label: 'Lớp CB213' },
     { code: 'ONB103', label: 'Lớp ONB103' },
     { code: 'B212', label: 'Lớp B212' },
-    { code: 'Gia Tuệ (B2)', label: 'Học viên Gia Tuệ (B2)' },
-    { code: 'GV', label: 'Giáo viên (PTMN - GV)' }
+        { code: 'GV', label: 'Giáo viên (PTMN - GV)' }
 ];
 
 // Official Student Rosters Extracted from CLASSES folder
@@ -815,22 +814,6 @@ const OFFICIAL_CLASS_ROSTER = {
         "Đặng Nguyễn Khánh Uyên",
         "Nguyễn Thị Chúc Yến"
     ],
-    "B2": [
-        "Gia Tuệ",
-        "Trương Gia Tuệ",
-        "Gia Tuê",
-        "Nguyễn Gia Tuệ",
-        "Trần Gia Tuệ",
-        "Lê Gia Tuệ"
-    ],
-    "Gia Tuệ (B2)": [
-        "Gia Tuệ",
-        "Trương Gia Tuệ",
-        "Gia Tuê",
-        "Nguyễn Gia Tuệ",
-        "Trần Gia Tuệ",
-        "Lê Gia Tuệ"
-    ],
     "GV": [
         "PTMN - GV",
         "PTMN",
@@ -894,7 +877,7 @@ function validateAllowedClass(rawClass) {
     if (noSpace === 'cb213' || noSpace === 'lopcb213') return 'CB213';
     if (noSpace === 'onb103' || noSpace === 'loponb103') return 'ONB103';
     if (noSpace === 'b212' || noSpace === 'lopb212') return 'B212';
-    if (noSpace === 'b2' || noSpace === 'lopb2' || noSpace.includes('giatue') || norm.includes('gia tue')) return 'B2';
+    // B2 disabled for Gia Tue
 
     return null;
 }
@@ -945,7 +928,7 @@ function findClassByStudentName(inputName) {
     if (norm.includes('ptmn') || norm.includes('nguyet')) {
         return { classCode: 'GV', officialName: 'PTMN - GV' };
     }
-    const targetClasses = ['CB210', 'CB211', 'CB213', 'ONB103', 'B212', 'B2'];
+    const targetClasses = ['CB210', 'CB211', 'CB213', 'ONB103', 'B212'];
     for (const cls of targetClasses) {
         const matched = findOfficialStudent(inputName, cls);
         if (matched) return { classCode: cls, officialName: matched };
@@ -958,6 +941,16 @@ function initStudentInfo() {
     const savedName = sessionStorage.getItem('vstep_student_name') || localStorage.getItem('vstep_student_name') || '';
     const savedClass = sessionStorage.getItem('vstep_student_class') || localStorage.getItem('vstep_student_class') || '';
 
+    const normSaved = normalizeVietnamese(savedName).replace(/[\s\-_]/g, '');
+    if (normSaved.includes('giatue') || savedClass === 'B2') {
+        sessionStorage.clear();
+        localStorage.removeItem('vstep_logged_in');
+        localStorage.removeItem('vstep_student_name');
+        localStorage.removeItem('vstep_student_class');
+        state.student.isLoggedIn = false;
+        openStudentModal(true);
+        return;
+    }
     state.student.isLoggedIn = isLoggedIn;
     state.student.name = savedName || 'Học viên';
     state.student.class = savedClass || '';
@@ -1158,6 +1151,18 @@ function submitStudentLogin() {
     let rawName = nameInput ? nameInput.value.trim() : '';
     let rawClass = classInput ? classInput.value.trim() : '';
     const rawPwd = pwdInput ? pwdInput.value.trim() : '';
+
+    const normCheck = normalizeVietnamese(rawName).replace(/[\s\-_]/g, '');
+    const normClassCheck = normalizeVietnamese(rawClass).replace(/[\s\-_]/g, '');
+    if (normCheck.includes('giatue') || normClassCheck === 'b2' || normClassCheck.includes('giatue')) {
+        if (errBox) {
+            errBox.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Tài khoản học viên "Gia Tuệ" hiện đã bị KHÓA! Vui lòng liên hệ Giáo viên (Cô Nguyệt).';
+            errBox.classList.remove('hidden');
+        }
+        playSound('wrong');
+        if (nameInput) nameInput.focus();
+        return;
+    }
 
     const showError = (msg) => {
         if (errBox) {
