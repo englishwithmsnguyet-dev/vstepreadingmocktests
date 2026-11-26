@@ -1039,6 +1039,15 @@ function updateHeaderStudentUI(name = state.student.name, sClass = state.student
         }
     }
 
+    const navTeacherItem = document.getElementById('nav-item-teacher-results');
+    const homeTeacherBtn = document.getElementById('home-btn-teacher-results');
+    const showTeacherTools = !!(state.student.isLoggedIn && isTeacher);
+    if (navTeacherItem) navTeacherItem.classList.toggle('hidden', !showTeacherTools);
+    if (homeTeacherBtn) homeTeacherBtn.classList.toggle('hidden', !showTeacherTools);
+    if (!showTeacherTools && state.currentView === 'teacher-results' && typeof switchView === 'function') {
+        switchView('home');
+    }
+
     syncClassAccessRestrictions();
     if (typeof renderDashboardTests === 'function') renderDashboardTests();
 }
@@ -1338,7 +1347,10 @@ function logoutStudent() {
     playSound('click');
     if (confirm('Bạn có chắc chắn muốn đăng xuất tài khoản?')) {
         localStorage.removeItem('vstep_logged_in');
+        sessionStorage.removeItem('vstep_logged_in');
         state.student.isLoggedIn = false;
+        state.student.isTeacher = false;
+        updateHeaderStudentUI('Học viên', '', false);
         closeProfileModal();
         openStudentModal(true);
     }
@@ -1395,13 +1407,16 @@ function switchView(viewName) {
     // Normalize legacy aliases
     if (viewName === 'dashboard') viewName = 'exam';
     if (viewName === 'vocab') viewName = 'review';
+    if (viewName === 'teacher-results' && (typeof isCurrentUserTeacher !== 'function' || !isCurrentUserTeacher())) {
+        viewName = 'home';
+    }
     state.currentView = viewName;
 
     // Auto-close sidebar on mobile when switching views
     const sidebarEl = document.getElementById('app-sidebar');
     if (sidebarEl) sidebarEl.classList.remove('open');
     
-    const views = ['home', 'exam', 'practice', 'pretest', 'cbt', 'results', 'review', 'history', 'dashboard', 'vocab'];
+    const views = ['home', 'exam', 'practice', 'pretest', 'cbt', 'results', 'review', 'history', 'teacher-results', 'dashboard', 'vocab'];
     views.forEach(v => {
         const el = document.getElementById(`view-${v}`);
         if (el) el.classList.add('hidden');
@@ -1444,6 +1459,9 @@ function switchView(viewName) {
         } else if (viewName === 'history') {
             titleEl.textContent = 'LỊCH SỬ THI THỬ & BẢNG THÀNH TÍCH';
             renderHistoryView();
+        } else if (viewName === 'teacher-results') {
+            titleEl.textContent = '📊 QUẢN LÝ KẾT QUẢ READING CỦA HỌC VIÊN (GV)';
+            if (typeof loadTeacherReadingResults === 'function') loadTeacherReadingResults();
         } else if (viewName === 'results') {
             titleEl.textContent = 'BÁO CÁO KẾT QUẢ & GIẢI THÍCH HỌC THUẬT';
         }
@@ -6476,6 +6494,8 @@ function startFullExam(testNum) {
     state.activeExam._lastCheatTime = 0;
 
     resetCheatUI();
+    const startNowStr = new Date().toLocaleTimeString('vi-VN') + ' ' + new Date().toLocaleDateString('vi-VN');
+    sendToGoogleForm(`[READING MOCK TESTS - BẮT ĐẦU THI] ${state.student.name || 'Học viên'} - Lớp ${state.student.class || ''} - Đề số ${String(testNum).padStart(2, '0')} (Full 40 câu) | Lúc ${startNowStr}`);
     initCBTWorkspace();
 }
 
@@ -6509,6 +6529,8 @@ function startSinglePassageExam(testNum, passageIdx) {
     state.activeExam._lastCheatTime = 0;
 
     resetCheatUI();
+    const startSingleNow = new Date().toLocaleTimeString('vi-VN') + ' ' + new Date().toLocaleDateString('vi-VN');
+    sendToGoogleForm(`[READING MOCK TESTS - BẮT ĐẦU LUYỆN 1 BÀI] ${state.student.name || 'Học viên'} - Lớp ${state.student.class || ''} - Đề số ${String(testNum).padStart(2, '0')} (Passage ${passageIdx + 1}) | Lúc ${startSingleNow}`);
     initCBTWorkspace();
 }
 
@@ -7373,11 +7395,34 @@ function submitExam() {
     const secs = state.activeExam.timeElapsed % 60;
     const timeSpentStr = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 
+    const vstepScore = typeof convertReadingVstepScore === 'function'
+        ? convertReadingVstepScore(correctCount)
+        : Math.round((correctCount / 40) * 20) / 2;
+    const cleanAnswers = {};
+    let answeredCount = 0;
+    const wrongQuestions = [];
+    reviewDetails.forEach(d => {
+        if (d.userPick) {
+            cleanAnswers[d.qId] = d.userPick;
+            answeredCount++;
+        }
+        if (!d.isCorrect) {
+            wrongQuestions.push({
+                id: d.qId,
+                chosen: d.userPick || '',
+                correct: d.correctAnswer,
+                passageIdx: d.passageIdx
+            });
+        }
+    });
+
     state.lastResult = {
         testId: test.testId,
         testTitle: test.title,
         date: new Date().toLocaleDateString('vi-VN') + ' ' + new Date().toLocaleTimeString('vi-VN', {hour: '2-digit', minute:'2-digit'}),
         score: correctCount,
+        vstepScore: vstepScore,
+        answeredCount: answeredCount,
         accuracy: accuracy,
         band: band,
         bandClass: bandClass,
@@ -7398,10 +7443,41 @@ function submitExam() {
     const sClass = state.student.class || '';
     const tNum = String(test.testNum).padStart(2, '0');
     const violationCount = state.activeExam.tabSwitches || 0;
-    const pScoresSummary = passageScores.map(ps => `P${ps.part}:${ps.correct}/${ps.total}`).join(', ');
+    const pScoresSummary = passageScores.map((sc, i) => `P${i + 1}: ${sc}/10`).join(' | ');
+    const examModeLabel = state.activeExam.isFullExam ? 'Full 40 câu' : `Luyện Passage ${(state.activeExam.currentPassageIdx || 0) + 1}`;
+    const wrongPreview = wrongQuestions.length === 0
+        ? 'Không sai'
+        : wrongQuestions.slice(0, 15).map(w => `C${w.id}(${w.chosen || '-'}->${w.correct})`).join(', ') + (wrongQuestions.length > 15 ? ` (+${wrongQuestions.length - 15})` : '');
     sendToGoogleForm(
-        `[READING MOCK TESTS - KẾT QUẢ THI] ${sName} - Lớp ${sClass} - Đề số ${tNum} | Điểm: ${correctCount}/40 (${accuracy}% - ${band}) [${pScoresSummary}] | Thời gian làm bài: ${timeSpentStr} | Số lần vi phạm rời tab: ${violationCount} lần | Lúc ${state.lastResult.date}`
+        `[READING MOCK TESTS - KẾT QUẢ THI] ${sName} - Lớp ${sClass} - Đề số ${tNum} (${examModeLabel}) | Điểm: ${vstepScore.toFixed(1)}/10 (${correctCount}/40 câu - ${accuracy}% - ${band}) | ${pScoresSummary} | Đã làm: ${answeredCount}/40 | Thời gian: ${timeSpentStr} | Rời tab: ${violationCount} lần | Câu sai (${wrongQuestions.length}): ${wrongPreview} | Lúc ${state.lastResult.date}`
     );
+
+    // Đồng bộ chi tiết bài làm lên Firebase RTDB cho Cổng Quản Lý Giáo Viên (PTMN)
+    if (typeof window.VstepExamRoom !== 'undefined' && typeof window.VstepExamRoom.recordTestCompletion === 'function') {
+        window.VstepExamRoom.recordTestCompletion('reading', test.testNum, {
+            name: sName,
+            className: sClass,
+            testCode: test.testId,
+            testTitle: test.title,
+            examMode: state.activeExam.isFullExam ? 'full' : 'single',
+            singlePassageIdx: state.activeExam.isFullExam ? null : (state.activeExam.currentPassageIdx || 0),
+            details: `${vstepScore.toFixed(1)}/10 (${correctCount}/40 câu - ${band}) | ${pScoresSummary} | ⏱️ ${timeSpentStr} | Tab: ${violationCount}`,
+            correctCount: correctCount,
+            totalQuestions: 40,
+            answeredCount: answeredCount,
+            accuracy: accuracy,
+            vstepScore: vstepScore,
+            band: band,
+            partSummary: pScoresSummary,
+            passageScores: passageScores,
+            wrongQuestions: wrongQuestions,
+            answers: cleanAnswers,
+            elapsedSeconds: state.activeExam.timeElapsed || 0,
+            durationText: timeSpentStr,
+            submittedAt: state.lastResult.date,
+            tabSwitches: violationCount
+        });
+    }
 
     // Clear saved progress for this completed test
     localStorage.removeItem('vstep_saved_exam_progress');
@@ -7435,6 +7511,33 @@ function submitExam() {
 function renderResultsView() {
     const res = state.lastResult;
     if (!res) return;
+
+    const teacherBanner = document.getElementById('teacher-reviewing-student-banner');
+    if (teacherBanner) {
+        if (res._teacherReviewStudent) {
+            const st = res._teacherReviewStudent;
+            teacherBanner.classList.remove('hidden');
+            teacherBanner.innerHTML = `
+                <div class="teacher-review-banner">
+                    <div>
+                        <div style="font-size: 0.74rem; font-weight: 800; opacity: 0.85; text-transform: uppercase; letter-spacing: 0.05em;">
+                            <i class="fa-solid fa-chalkboard-user" style="color: #fbbf24; margin-right: 6px;"></i>
+                            CHẾ ĐỘ GIÁO VIÊN XEM CHI TIẾT BÀI LÀM HỌC VIÊN
+                        </div>
+                        <div style="font-size: 1.05rem; font-weight: 900; margin-top: 2px;">
+                            ${escapeTeacherHtml(st.name)} ${st.className ? `— Lớp ${escapeTeacherHtml(st.className)}` : ''} • Nộp lúc ${escapeTeacherHtml(st.submittedAt || res.date || '')}
+                        </div>
+                    </div>
+                    <button class="secondary-btn" onclick="switchView('teacher-results')" style="background: #ffffff; color: #1e1b4b; border: none; font-weight: 800; padding: 9px 15px;">
+                        <i class="fa-solid fa-arrow-left"></i> Quay lại Bảng Kết Quả GV
+                    </button>
+                </div>
+            `;
+        } else {
+            teacherBanner.classList.add('hidden');
+            teacherBanner.innerHTML = '';
+        }
+    }
 
     if (res.testId) {
         const tNum = parseInt(res.testId.replace(/\D/g, '')) || 1;
@@ -9725,4 +9828,672 @@ function clearHistoryData() {
         updateSidebarProgress();
         renderHistoryView();
     }
+}
+
+// =========================================================================
+// TEACHER RESULTS HUB (DÀNH RIÊNG CHO GIÁO VIÊN PTMN - READING MOCK TESTS)
+// =========================================================================
+const TEACHER_READING_RTDB_BASE = 'https://vstep6868-default-rtdb.firebaseio.com';
+const teacherReadingState = {
+    rows: [],
+    filteredRows: [],
+    loading: false,
+    error: '',
+    lastUpdated: ''
+};
+
+function isCurrentUserTeacher() {
+    if (!state || !state.student) return false;
+    if (state.student.isTeacher) return true;
+    const n = String(state.student.name || '').trim().toUpperCase();
+    const c = String(state.student.class || '').trim().toUpperCase();
+    return c === 'GV' || n === 'PTMN' || n.includes('PTMN');
+}
+
+function convertReadingVstepScore(correctCount) {
+    const c = Math.max(0, Math.min(40, parseInt(correctCount, 10) || 0));
+    return Math.round((c / 40) * 20) / 2;
+}
+
+function escapeTeacherHtml(str) {
+    return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function formatReadingSeconds(sec) {
+    const s = Math.max(0, parseInt(sec, 10) || 0);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function normalizeTeacherReadingRecord(rec, meta = {}) {
+    if (!rec || typeof rec !== 'object') return null;
+    const testId = parseInt(rec.testId || meta.testId, 10) || 0;
+    if (testId <= 0) return null;
+
+    const name = rec.name || meta.name || meta.studentKey || 'Học viên';
+    const className = rec.className || meta.className || '';
+    const totalQuestions = parseInt(rec.totalQuestions || 40, 10) || 40;
+
+    let correctCount = typeof rec.correctCount === 'number' ? rec.correctCount : null;
+    let vstepScore = typeof rec.vstepScore === 'number' ? rec.vstepScore : null;
+    if (correctCount == null && typeof rec.details === 'string') {
+        const m = rec.details.match(/\((\d+)\s*\/\s*40/);
+        if (m) correctCount = parseInt(m[1], 10);
+    }
+    if (vstepScore == null && typeof rec.details === 'string') {
+        const m = rec.details.match(/([\d.]+)\s*\/\s*10/);
+        if (m) vstepScore = parseFloat(m[1]);
+    }
+    if (vstepScore == null && correctCount != null) {
+        vstepScore = convertReadingVstepScore(correctCount);
+    }
+
+    let normalizedAnswers = null;
+    if (rec.answers && typeof rec.answers === 'object') {
+        normalizedAnswers = {};
+        Object.entries(rec.answers).forEach(([k, v]) => {
+            if (v !== null && v !== undefined && v !== '') {
+                normalizedAnswers[String(k)] = v;
+            }
+        });
+        if (Object.keys(normalizedAnswers).length === 0) normalizedAnswers = null;
+    }
+
+    let passageScores = [];
+    if (Array.isArray(rec.passageScores)) {
+        passageScores = rec.passageScores.map(v => Number(v) || 0);
+    } else if (rec.passageScores && typeof rec.passageScores === 'object') {
+        passageScores = [0, 1, 2, 3].map(i => Number(rec.passageScores[i]) || 0);
+    }
+
+    const updatedAt = Number(rec.updatedAt || 0);
+    const isTeacherRow = String(className).toUpperCase() === 'GV' || String(name).toUpperCase().includes('PTMN');
+
+    let band = rec.band || '';
+    if (!band && correctCount != null) {
+        band = correctCount >= 35 ? 'BẬC 5 (C1)' : correctCount >= 26 ? 'BẬC 4 (B2)' : correctCount >= 20 ? 'BẬC 3 (B1)' : 'CHƯA ĐẠT';
+    }
+
+    return {
+        uid: meta.uid || `${meta.source}_${meta.studentKey || ''}_${testId}_${updatedAt}`,
+        source: meta.source,
+        attemptId: rec.attemptId || meta.attemptId || null,
+        studentKey: rec.studentKey || meta.studentKey || null,
+        name,
+        className,
+        isTeacherRow,
+        testId,
+        testCode: rec.testCode || `TEST${String(testId).padStart(2, '0')}`,
+        testTitle: rec.testTitle || `VSTEP Reading Mock Test ${String(testId).padStart(2, '0')}`,
+        examMode: rec.examMode || 'full',
+        singlePassageIdx: typeof rec.singlePassageIdx === 'number' ? rec.singlePassageIdx : null,
+        correctCount,
+        totalQuestions,
+        answeredCount: typeof rec.answeredCount === 'number' ? rec.answeredCount : (normalizedAnswers ? Object.keys(normalizedAnswers).length : correctCount),
+        accuracy: typeof rec.accuracy === 'number' ? rec.accuracy : (correctCount != null ? Math.round((correctCount / totalQuestions) * 100) : 0),
+        vstepScore: typeof vstepScore === 'number' ? vstepScore : 0,
+        band,
+        partSummary: rec.partSummary || (passageScores.length === 4 ? passageScores.map((sc, i) => `P${i + 1}: ${sc}/10`).join(' | ') : ''),
+        passageScores,
+        wrongQuestions: Array.isArray(rec.wrongQuestions) ? rec.wrongQuestions : null,
+        answers: normalizedAnswers,
+        elapsedSeconds: typeof rec.elapsedSeconds === 'number' ? rec.elapsedSeconds : 0,
+        durationText: rec.durationText || (rec.elapsedSeconds ? formatReadingSeconds(rec.elapsedSeconds) : ''),
+        tabSwitches: typeof rec.tabSwitches === 'number' ? rec.tabSwitches : 0,
+        details: rec.details || '',
+        submittedAt: rec.submittedAt || (updatedAt ? new Date(updatedAt).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' }) : ''),
+        updatedAt
+    };
+}
+
+async function loadTeacherReadingResults() {
+    if (!isCurrentUserTeacher()) return;
+    teacherReadingState.loading = true;
+    teacherReadingState.error = '';
+
+    const refreshIcon = document.getElementById('teacher-hub-refresh-icon');
+    if (refreshIcon) refreshIcon.classList.add('fa-spin');
+    const tbody = document.getElementById('teacher-results-tbody');
+    if (tbody) {
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="10" style="text-align: center; padding: 36px; color: var(--text-muted); font-weight: 700;">
+                    <i class="fa-solid fa-spinner fa-spin" style="margin-right: 8px;"></i>
+                    Đang tải bảng kết quả Reading từ Firebase...
+                </td>
+            </tr>
+        `;
+    }
+
+    try {
+        const [subRes, progRes] = await Promise.all([
+            fetch(`${TEACHER_READING_RTDB_BASE}/reading_submissions.json`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null),
+            fetch(`${TEACHER_READING_RTDB_BASE}/student_progress.json`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
+        ]);
+
+        const merged = [];
+        const seenKeys = new Set();
+
+        if (subRes && typeof subRes === 'object') {
+            Object.entries(subRes).forEach(([attemptId, rec]) => {
+                const row = normalizeTeacherReadingRecord(rec, { source: 'reading_submissions', attemptId, uid: `sub_${attemptId}` });
+                if (row) {
+                    merged.push(row);
+                    seenKeys.add(`${row.studentKey || row.name}__${row.testId}__${Math.floor(row.updatedAt / 5000)}`);
+                }
+            });
+        }
+
+        if (progRes && typeof progRes === 'object') {
+            Object.entries(progRes).forEach(([studentKey, node]) => {
+                if (!node || typeof node !== 'object' || !node.reading) return;
+                Object.entries(node.reading).forEach(([tidStr, rec]) => {
+                    const row = normalizeTeacherReadingRecord(rec, {
+                        source: 'student_progress',
+                        studentKey,
+                        testId: tidStr,
+                        name: node.name,
+                        className: node.className,
+                        uid: `prog_${studentKey}_${tidStr}`
+                    });
+                    if (row) {
+                        const dedupeKey = `${row.studentKey || row.name}__${row.testId}__${Math.floor(row.updatedAt / 5000)}`;
+                        if (!seenKeys.has(dedupeKey)) {
+                            seenKeys.add(dedupeKey);
+                            merged.push(row);
+                        }
+                    }
+                });
+            });
+        }
+
+        merged.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        teacherReadingState.rows = merged;
+        teacherReadingState.lastUpdated = new Date().toLocaleTimeString('vi-VN');
+        populateTeacherFilterDropdowns();
+    } catch (err) {
+        teacherReadingState.error = 'Không thể tải dữ liệu từ Firebase (' + (err && err.message ? err.message : 'Lỗi kết nối') + ').';
+    } finally {
+        teacherReadingState.loading = false;
+        if (refreshIcon) refreshIcon.classList.remove('fa-spin');
+        renderTeacherReadingResults();
+    }
+}
+
+function populateTeacherFilterDropdowns() {
+    const classSel = document.getElementById('teacher-filter-class');
+    const testSel = document.getElementById('teacher-filter-test');
+
+    if (classSel) {
+        const prev = classSel.value || 'ALL';
+        const classes = Array.from(new Set(teacherReadingState.rows.map(r => r.className).filter(Boolean))).sort();
+        classSel.innerHTML = `<option value="ALL">Tất cả các lớp (${classes.length})</option>` +
+            classes.map(c => `<option value="${escapeTeacherHtml(c)}">Lớp ${escapeTeacherHtml(c)}</option>`).join('');
+        if (classes.includes(prev)) classSel.value = prev;
+    }
+
+    if (testSel) {
+        const prevT = testSel.value || 'ALL';
+        const allTests = (typeof getMockTests === 'function' ? getMockTests() : []) || [];
+        const testIds = Array.from(new Set([
+            ...allTests.map(t => Number(t.testNum)).filter(Boolean),
+            ...teacherReadingState.rows.map(r => Number(r.testId)).filter(Boolean)
+        ])).sort((a, b) => a - b);
+        testSel.innerHTML = `<option value="ALL">Tất cả ${testIds.length || 10} đề thi</option>` +
+            testIds.map(id => {
+                const label = id > 10 ? `Thực chiến ${String(id - 10).padStart(2, '0')} (Đề ${id})` : `Reading Test ${String(id).padStart(2, '0')}`;
+                return `<option value="${id}">${label}</option>`;
+            }).join('');
+        if (testIds.map(String).includes(String(prevT))) testSel.value = prevT;
+    }
+}
+
+function renderTeacherReadingResults() {
+    const errEl = document.getElementById('teacher-hub-error');
+    if (errEl) {
+        if (teacherReadingState.error) {
+            errEl.classList.remove('hidden');
+            errEl.innerHTML = `<i class="fa-solid fa-circle-exclamation"></i> ${escapeTeacherHtml(teacherReadingState.error)}`;
+        } else {
+            errEl.classList.add('hidden');
+            errEl.innerHTML = '';
+        }
+    }
+
+    const searchTerm = (document.getElementById('teacher-filter-search')?.value || '').trim().toLowerCase();
+    const classFilter = document.getElementById('teacher-filter-class')?.value || 'ALL';
+    const testFilter = document.getElementById('teacher-filter-test')?.value || 'ALL';
+    const levelFilter = document.getElementById('teacher-filter-level')?.value || 'ALL';
+    const hideTeacher = !!document.getElementById('teacher-filter-hide-gv')?.checked;
+
+    const filtered = teacherReadingState.rows.filter(r => {
+        if (hideTeacher && r.isTeacherRow) return false;
+        if (classFilter !== 'ALL' && r.className !== classFilter) return false;
+        if (testFilter !== 'ALL' && String(r.testId) !== String(testFilter)) return false;
+        if (searchTerm) {
+            const hay = `${r.name} ${r.className} test ${r.testId} de ${r.testId} ${r.testTitle}`.toLowerCase();
+            if (!hay.includes(searchTerm)) return false;
+        }
+        const sc = r.correctCount != null ? r.correctCount : Math.round((r.vstepScore / 10) * 40);
+        if (levelFilter === 'C1' && sc < 35) return false;
+        if (levelFilter === 'B2' && (sc < 26 || sc >= 35)) return false;
+        if (levelFilter === 'B1' && (sc < 20 || sc >= 26)) return false;
+        if (levelFilter === 'LOW' && sc >= 20) return false;
+        if (levelFilter === 'WARN' && !(r.tabSwitches > 0)) return false;
+        return true;
+    });
+
+    teacherReadingState.filteredRows = filtered;
+
+    // Update Header & KPIs
+    const updatedText = document.getElementById('teacher-hub-updated-text');
+    if (updatedText) {
+        updatedText.textContent = teacherReadingState.lastUpdated
+            ? `Cập nhật lúc ${teacherReadingState.lastUpdated} • Hiển thị ${filtered.length}/${teacherReadingState.rows.length} lượt nộp bài`
+            : 'Chưa có dữ liệu đồng bộ.';
+    }
+
+    const uniqueStudents = new Set(filtered.map(r => `${r.name.toLowerCase()}__${r.className.toLowerCase()}`)).size;
+    const uniqueClasses = new Set(filtered.map(r => r.className).filter(Boolean)).size;
+    const avgVstep = filtered.length > 0
+        ? (filtered.reduce((s, r) => s + (r.vstepScore || 0), 0) / filtered.length).toFixed(1)
+        : '0.0';
+    const avgCorrect = filtered.length > 0
+        ? (filtered.reduce((s, r) => s + (r.correctCount || 0), 0) / filtered.length).toFixed(1)
+        : '0.0';
+    const passB2Count = filtered.filter(r => (r.correctCount != null ? r.correctCount >= 26 : r.vstepScore >= 6.5)).length;
+    const warnCount = filtered.filter(r => r.tabSwitches > 0).length;
+
+    const elTotal = document.getElementById('teacher-kpi-total');
+    const elTotalSub = document.getElementById('teacher-kpi-total-sub');
+    const elStudents = document.getElementById('teacher-kpi-students');
+    const elClassesSub = document.getElementById('teacher-kpi-classes-sub');
+    const elAvg = document.getElementById('teacher-kpi-avg');
+    const elPassSub = document.getElementById('teacher-kpi-pass-sub');
+    const elWarn = document.getElementById('teacher-kpi-warn');
+
+    if (elTotal) elTotal.textContent = String(filtered.length);
+    if (elTotalSub) elTotalSub.textContent = `Trên tổng ${teacherReadingState.rows.length} lượt đã lưu`;
+    if (elStudents) elStudents.textContent = String(uniqueStudents);
+    if (elClassesSub) elClassesSub.textContent = `${uniqueClasses} lớp có dữ liệu`;
+    if (elAvg) elAvg.innerHTML = `${avgVstep} <span style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted);">/10 (${avgCorrect}/40)</span>`;
+    if (elPassSub) elPassSub.textContent = `Đạt B2+ (≥26/40): ${passB2Count} lượt`;
+    if (elWarn) {
+        elWarn.textContent = String(warnCount);
+        elWarn.style.color = warnCount > 0 ? '#dc2626' : '#059669';
+    }
+
+    const tbody = document.getElementById('teacher-results-tbody');
+    if (!tbody) return;
+
+    if (filtered.length === 0) {
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="10" style="text-align: center; padding: 38px; color: var(--text-muted); font-weight: 600;">
+                    Chưa có lượt nộp bài Reading nào phù hợp với bộ lọc hiện tại.<br>
+                    <small style="opacity: 0.8;">Khi học viên bấm "Nộp bài" trong Phòng Thi hoặc Phòng Luyện Đọc, kết quả sẽ tự động đồng bộ vào bảng này.</small>
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    tbody.innerHTML = filtered.map((r, idx) => {
+        const sc = r.correctCount != null ? r.correctCount : 0;
+        const scoreClass = sc >= 35 ? 'c1' : sc >= 26 ? 'b2' : sc >= 20 ? 'b1' : 'low';
+        const bandShort = sc >= 35 ? 'C1' : sc >= 26 ? 'B2' : sc >= 20 ? 'B1' : '< B1';
+        const modeTag = r.examMode === 'single'
+            ? `<span class="teacher-mode-tag single">Luyện P${(r.singlePassageIdx || 0) + 1}</span>`
+            : `<span class="teacher-mode-tag full">Full 40 câu</span>`;
+        const wrongList = Array.isArray(r.wrongQuestions) ? r.wrongQuestions : null;
+        let wrongHtml = '<span style="opacity: 0.6;">Chưa lưu chi tiết</span>';
+        if (wrongList !== null) {
+            if (wrongList.length === 0) {
+                wrongHtml = '<span style="color: #059669; font-weight: 700;">Đúng tuyệt đối 40/40</span>';
+            } else {
+                const preview = wrongList.slice(0, 8).map(w => `C${w.id}(${w.chosen || '-'}→${w.correct})`).join(', ');
+                wrongHtml = `<strong style="color: #dc2626;">${wrongList.length} câu: </strong>${escapeTeacherHtml(preview)}${wrongList.length > 8 ? ` ...(+${wrongList.length - 8})` : ''}`;
+            }
+        }
+        const integrityHtml = r.tabSwitches > 0
+            ? `<span class="teacher-flag-pill warn"><i class="fa-solid fa-triangle-exclamation"></i> Rời tab: ${r.tabSwitches} lần</span>`
+            : `<span class="teacher-flag-pill ok"><i class="fa-solid fa-circle-check"></i> Trung thực</span>`;
+        const safeUid = encodeURIComponent(r.uid);
+
+        return `
+            <tr>
+                <td style="font-weight: 700; color: #94a3b8;">${idx + 1}</td>
+                <td>
+                    <div style="font-weight: 800; color: var(--text-color);">${escapeTeacherHtml(r.name)}</div>
+                    <span style="font-size: 0.74rem; font-weight: 700; color: ${r.isTeacherRow ? '#b45309' : '#4f46e5'};">
+                        ${r.className ? `Lớp ${escapeTeacherHtml(r.className)}` : 'Chưa rõ lớp'}
+                    </span>
+                </td>
+                <td>
+                    <div style="font-weight: 800; color: #4338ca;">TEST ${String(r.testId).padStart(2, '0')}</div>
+                    ${modeTag}
+                </td>
+                <td>
+                    <span class="teacher-score-pill ${scoreClass}">
+                        ${r.vstepScore.toFixed(1)}/10 • ${bandShort}
+                    </span>
+                    <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 3px; font-weight: 700;">
+                        Đúng: ${r.correctCount != null ? `${r.correctCount}/${r.totalQuestions}` : '—'} (${r.accuracy}%)
+                    </div>
+                </td>
+                <td style="font-size: 0.77rem; font-weight: 700; white-space: nowrap;">
+                    ${escapeTeacherHtml(r.partSummary || '—')}
+                </td>
+                <td>
+                    <div class="teacher-wrong-preview">${wrongHtml}</div>
+                </td>
+                <td style="font-size: 0.78rem; font-weight: 700; white-space: nowrap;">
+                    ⏱️ ${escapeTeacherHtml(r.durationText || '—')}
+                </td>
+                <td>${integrityHtml}</td>
+                <td style="font-size: 0.76rem; color: var(--text-muted); white-space: nowrap;">
+                    ${escapeTeacherHtml(r.submittedAt || '—')}
+                </td>
+                <td>
+                    <div style="display: flex; gap: 6px; flex-wrap: nowrap;">
+                        <button type="button" class="teacher-action-btn" onclick="openTeacherStudentReportModal(decodeURIComponent('${safeUid}'))" title="Xem Phiếu Báo Cáo Kết Quả">
+                            <i class="fa-solid fa-file-invoice"></i> Phiếu
+                        </button>
+                        ${r.answers ? `
+                            <button type="button" class="teacher-action-btn primary" onclick="openTeacherStudentSubmission(decodeURIComponent('${safeUid}'))" title="Mở toàn bộ bài làm 40 câu của học viên này">
+                                <i class="fa-solid fa-magnifying-glass"></i> Bài làm
+                            </button>
+                        ` : ''}
+                        <button type="button" class="teacher-action-btn danger" onclick="deleteTeacherReadingRow(decodeURIComponent('${safeUid}'))" title="Xóa lượt thi này khỏi bảng">
+                            <i class="fa-solid fa-trash"></i>
+                        </button>
+                    </div>
+                </td>
+            </tr>
+        `;
+    }).join('');
+}
+
+function openTeacherStudentReportModal(uid) {
+    const row = teacherReadingState.rows.find(r => r.uid === uid);
+    if (!row) return;
+    const modal = document.getElementById('teacher-student-report-modal');
+    const content = document.getElementById('teacher-student-report-content');
+    if (!modal || !content) return;
+
+    const sc = row.correctCount != null ? row.correctCount : 0;
+    const bandColor = sc >= 35 ? '#16a34a' : sc >= 26 ? '#2563eb' : sc >= 20 ? '#d97706' : '#dc2626';
+    const passageBars = (row.passageScores && row.passageScores.length === 4 ? row.passageScores : [0, 0, 0, 0]).map((pSc, idx) => {
+        const pct = Math.round((pSc / 10) * 100);
+        const col = pct >= 70 ? '#10b981' : pct >= 50 ? '#3b82f6' : '#ef4444';
+        return `
+            <div style="margin-bottom: 10px;">
+                <div style="display: flex; justify-content: space-between; font-size: 0.84rem; font-weight: 700; margin-bottom: 4px;">
+                    <span>Passage ${idx + 1} (Câu ${idx * 10 + 1} – ${(idx + 1) * 10})</span>
+                    <span style="color: ${col};">${pSc}/10 (${pct}%)</span>
+                </div>
+                <div style="height: 8px; background: var(--border-color); border-radius: 999px; overflow: hidden;">
+                    <div style="height: 100%; width: ${pct}%; background: ${col}; border-radius: 999px;"></div>
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    const wrongItems = Array.isArray(row.wrongQuestions) ? row.wrongQuestions : [];
+    const wrongSection = wrongItems.length === 0
+        ? `<div style="color: #059669; font-weight: 700; font-size: 0.88rem;"><i class="fa-solid fa-circle-check"></i> Học viên làm đúng hoàn toàn hoặc chưa có dữ liệu câu sai chi tiết.</div>`
+        : `<div style="display: flex; flex-wrap: wrap; gap: 6px;">${wrongItems.map(w => `
+            <span style="padding: 4px 9px; border-radius: 8px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); font-size: 0.78rem; font-weight: 700; color: #dc2626;">
+                Câu ${w.id}: chọn ${escapeTeacherHtml(w.chosen || 'trống')} → <strong>${escapeTeacherHtml(w.correct)}</strong>
+            </span>
+        `).join('')}</div>`;
+
+    const safeUid = encodeURIComponent(row.uid);
+    content.innerHTML = `
+        <div style="background: linear-gradient(135deg, #1e1b4b, #4f46e5); color: #fff; padding: 20px 24px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;">
+            <div>
+                <div style="font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; opacity: 0.85; text-transform: uppercase;">
+                    PHIẾU BÁO CÁO KẾT QUẢ VSTEP READING • MISS NGUYET
+                </div>
+                <h3 style="margin: 4px 0 0; font-size: 1.25rem; font-weight: 900;">${escapeTeacherHtml(row.name)} ${row.className ? `— Lớp ${escapeTeacherHtml(row.className)}` : ''}</h3>
+                <div style="font-size: 0.84rem; opacity: 0.9; margin-top: 4px;">
+                    ${escapeTeacherHtml(row.testTitle)} • Nộp lúc ${escapeTeacherHtml(row.submittedAt || '—')}
+                </div>
+            </div>
+            <button type="button" onclick="closeTeacherStudentReportModal()" style="background: rgba(255,255,255,0.18); border: none; color: #fff; width: 34px; height: 34px; border-radius: 10px; cursor: pointer; font-size: 1.1rem;">&times;</button>
+        </div>
+        <div style="padding: 22px 24px;">
+            <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px;">
+                <div style="background: var(--bg-color); border: 1.5px solid var(--border-color); border-radius: 12px; padding: 12px; text-align: center;">
+                    <div style="font-size: 0.72rem; font-weight: 800; color: var(--text-muted); text-transform: uppercase;">Điểm VSTEP</div>
+                    <div style="font-size: 1.65rem; font-weight: 900; color: ${bandColor};">${row.vstepScore.toFixed(1)}<span style="font-size: 0.85rem; color: var(--text-muted);">/10</span></div>
+                    <div style="font-size: 0.76rem; font-weight: 800; color: ${bandColor};">${escapeTeacherHtml(row.band || '')}</div>
+                </div>
+                <div style="background: var(--bg-color); border: 1.5px solid var(--border-color); border-radius: 12px; padding: 12px; text-align: center;">
+                    <div style="font-size: 0.72rem; font-weight: 800; color: var(--text-muted); text-transform: uppercase;">Số câu đúng</div>
+                    <div style="font-size: 1.65rem; font-weight: 900; color: var(--text-color);">${sc}<span style="font-size: 0.85rem; color: var(--text-muted);">/${row.totalQuestions}</span></div>
+                    <div style="font-size: 0.76rem; font-weight: 700; color: var(--text-muted);">Đã làm: ${row.answeredCount != null ? row.answeredCount : sc}/40 (${row.accuracy}%)</div>
+                </div>
+                <div style="background: var(--bg-color); border: 1.5px solid var(--border-color); border-radius: 12px; padding: 12px; text-align: center;">
+                    <div style="font-size: 0.72rem; font-weight: 800; color: var(--text-muted); text-transform: uppercase;">Thời gian &amp; Kỷ luật</div>
+                    <div style="font-size: 1.25rem; font-weight: 900; color: var(--text-color); margin-top: 4px;">⏱️ ${escapeTeacherHtml(row.durationText || '—')}</div>
+                    <div style="font-size: 0.76rem; font-weight: 800; margin-top: 3px; color: ${row.tabSwitches > 0 ? '#dc2626' : '#059669'};">
+                        ${row.tabSwitches > 0 ? `⚠️ Rời tab ${row.tabSwitches} lần` : '✅ 100% Trung thực'}
+                    </div>
+                </div>
+            </div>
+
+            <div style="margin-bottom: 18px;">
+                <div style="font-size: 0.82rem; font-weight: 800; color: var(--text-color); text-transform: uppercase; margin-bottom: 10px;">
+                    <i class="fa-solid fa-chart-bar" style="color: #4f46e5;"></i> Kết quả chi tiết theo 4 Bài đọc
+                </div>
+                ${passageBars}
+            </div>
+
+            <div style="margin-bottom: 20px;">
+                <div style="font-size: 0.82rem; font-weight: 800; color: var(--text-color); text-transform: uppercase; margin-bottom: 8px;">
+                    <i class="fa-solid fa-circle-xmark" style="color: #dc2626;"></i> Danh sách câu sai (${wrongItems.length} câu)
+                </div>
+                ${wrongSection}
+            </div>
+
+            <div style="display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding-top: 14px; border-top: 1px solid var(--border-color);">
+                <button type="button" class="secondary-btn" onclick="resendTeacherReportToGoogleForm(decodeURIComponent('${safeUid}'))" style="padding: 9px 14px; font-size: 0.84rem; font-weight: 700;">
+                    <i class="fa-solid fa-paper-plane"></i> Gửi báo cáo Google Form
+                </button>
+                ${row.answers ? `
+                    <button type="button" class="primary-btn" onclick="closeTeacherStudentReportModal(); openTeacherStudentSubmission(decodeURIComponent('${safeUid}'));" style="padding: 9px 14px; font-size: 0.84rem; font-weight: 800;">
+                        <i class="fa-solid fa-magnifying-glass"></i> Xem chi tiết bài làm 40 câu
+                    </button>
+                ` : ''}
+                <button type="button" class="secondary-btn" onclick="closeTeacherStudentReportModal()" style="padding: 9px 14px; font-size: 0.84rem; font-weight: 700;">
+                    Đóng
+                </button>
+            </div>
+        </div>
+    `;
+
+    modal.classList.remove('hidden');
+}
+
+function closeTeacherStudentReportModal() {
+    const modal = document.getElementById('teacher-student-report-modal');
+    if (modal) modal.classList.add('hidden');
+}
+
+function resendTeacherReportToGoogleForm(uid) {
+    const row = teacherReadingState.rows.find(r => r.uid === uid);
+    if (!row) return;
+    const tNum = String(row.testId).padStart(2, '0');
+    const wrongList = Array.isArray(row.wrongQuestions) ? row.wrongQuestions : [];
+    const wrongPreview = wrongList.length === 0
+        ? 'Không sai'
+        : wrongList.slice(0, 15).map(w => `C${w.id}(${w.chosen || '-'}->${w.correct})`).join(', ') + (wrongList.length > 15 ? ` (+${wrongList.length - 15})` : '');
+    sendToGoogleForm(
+        `[READING MOCK TESTS - KẾT QUẢ THI (GV GỬI LẠI)] ${row.name} - Lớp ${row.className} - Đề số ${tNum} | Điểm: ${row.vstepScore.toFixed(1)}/10 (${row.correctCount || 0}/40 câu - ${row.accuracy}% - ${row.band}) | ${row.partSummary} | Thời gian: ${row.durationText || '—'} | Rời tab: ${row.tabSwitches || 0} lần | Câu sai (${wrongList.length}): ${wrongPreview} | Lúc ${row.submittedAt || ''}`
+    );
+    showToast(`Đã gửi báo cáo kết quả của ${row.name} lên Google Form!`, 'success');
+}
+
+function openTeacherStudentSubmission(uid) {
+    const row = teacherReadingState.rows.find(r => r.uid === uid);
+    if (!row || !row.answers) {
+        showToast('Lượt nộp bài này chưa có dữ liệu chi tiết từng câu.', 'warning');
+        return;
+    }
+    const test = (typeof getMockTests === 'function' ? getMockTests() : []).find(t => Number(t.testNum) === Number(row.testId));
+    if (!test) {
+        showToast(`Không tìm thấy dữ liệu Đề số ${row.testId}.`, 'error');
+        return;
+    }
+
+    let correctCount = 0;
+    const passageScores = [0, 0, 0, 0];
+    const reviewDetails = [];
+    const rebuiltAnswers = {};
+
+    test.passages.forEach((p, pIdx) => {
+        p.questions.forEach(q => {
+            const qNum = getQuestionNumericId(q);
+            const userPick = row.answers[String(qNum)] || row.answers[String(q.id)] || null;
+            if (userPick) rebuiltAnswers[qNum] = userPick;
+            const isCorrect = userPick === q.correctAnswer;
+            if (isCorrect) {
+                correctCount++;
+                passageScores[pIdx]++;
+            }
+            reviewDetails.push({
+                qId: qNum,
+                passageIdx: pIdx,
+                question: q.question,
+                questionVi: q.questionVi,
+                questionType: q.questionType,
+                options: q.options,
+                optionsVi: q.optionsVi,
+                userPick: userPick,
+                correctAnswer: q.correctAnswer,
+                isCorrect: isCorrect,
+                evidence: q.evidence,
+                evidenceVi: q.evidenceVi,
+                explanation: q.explanation,
+                postReading: q.postReading
+            });
+        });
+    });
+
+    const accuracy = Math.round((correctCount / 40) * 100);
+    let band = 'CHƯA ĐẠT';
+    let bandClass = 'band-fail';
+    let feedback = 'Học viên cần tăng cường luyện tập thêm kỹ năng Skimming, Scanning và vốn từ vựng học thuật.';
+    if (correctCount >= 35) {
+        band = 'BẬC 5 (C1)'; bandClass = 'band-c1';
+        feedback = 'Xuất sắc! Năng lực đọc hiểu đạt chuẩn C1.';
+    } else if (correctCount >= 26) {
+        band = 'BẬC 4 (B2)'; bandClass = 'band-b2';
+        feedback = 'Tốt! Kết quả đạt chuẩn B2 (Bậc 4).';
+    } else if (correctCount >= 20) {
+        band = 'BẬC 3 (B1)'; bandClass = 'band-b1';
+        feedback = 'Đạt chuẩn B1 (Bậc 3) theo khung năng lực ngoại ngữ.';
+    }
+
+    state.activeExam.test = test;
+    state.activeExam.isSubmitted = true;
+    state.activeExam.answers = rebuiltAnswers;
+    state.activeExam.currentPassageIdx = 0;
+    state.activeExam.currentQuestionId = 1;
+    state.activeExam.tabSwitches = row.tabSwitches || 0;
+
+    state.lastResult = {
+        testId: test.testId,
+        testTitle: `${test.title} — ${row.name}${row.className ? ` (${row.className})` : ''}`,
+        date: row.submittedAt || '',
+        score: correctCount,
+        vstepScore: convertReadingVstepScore(correctCount),
+        accuracy: accuracy,
+        band: band,
+        bandClass: bandClass,
+        feedback: feedback,
+        timeSpent: row.durationText || '—',
+        passageScores: passageScores,
+        tabSwitches: row.tabSwitches || 0,
+        reviewDetails: reviewDetails,
+        _teacherReviewStudent: {
+            name: row.name,
+            className: row.className,
+            submittedAt: row.submittedAt
+        }
+    };
+
+    renderResultsView();
+    switchView('results');
+}
+
+async function deleteTeacherReadingRow(uid) {
+    const row = teacherReadingState.rows.find(r => r.uid === uid);
+    if (!row) return;
+    if (!confirm(`Xóa lượt thi Reading Test ${String(row.testId).padStart(2, '0')} của "${row.name} (${row.className})" khỏi bảng kết quả Firebase?`)) return;
+
+    try {
+        const reqs = [];
+        if (row.attemptId) {
+            reqs.push(fetch(`${TEACHER_READING_RTDB_BASE}/reading_submissions/${encodeURIComponent(row.attemptId)}.json`, { method: 'DELETE' }));
+        }
+        if (row.source === 'student_progress' && row.studentKey) {
+            reqs.push(fetch(`${TEACHER_READING_RTDB_BASE}/student_progress/${encodeURIComponent(row.studentKey)}/reading/${row.testId}.json`, { method: 'DELETE' }));
+        }
+        await Promise.all(reqs);
+        teacherReadingState.rows = teacherReadingState.rows.filter(r => r.uid !== uid);
+        renderTeacherReadingResults();
+        showToast('Đã xóa lượt thi khỏi bảng kết quả Firebase.', 'info');
+    } catch (e) {
+        alert('Không thể xóa dữ liệu lúc này. Vui lòng thử lại.');
+    }
+}
+
+function exportTeacherReadingCSV() {
+    const list = teacherReadingState.filteredRows || [];
+    if (!list.length) {
+        alert('Không có dữ liệu nào để xuất Excel.');
+        return;
+    }
+    const headers = ['STT', 'Họ và tên', 'Lớp', 'Đề thi', 'Chế độ', 'Số câu đúng', 'Tỷ lệ (%)', 'Điểm VSTEP (/10)', 'Xếp loại', 'Chi tiết 4 Passage', 'Câu sai chi tiết', 'Thời gian làm', 'Số lần rời tab', 'Thời điểm nộp'];
+    const csvLines = [headers.join(',')];
+    list.forEach((r, i) => {
+        const wrongStr = Array.isArray(r.wrongQuestions)
+            ? (r.wrongQuestions.length === 0 ? 'Không sai' : r.wrongQuestions.map(w => `C${w.id}(${w.chosen || 'trống'}->${w.correct})`).join('; '))
+            : '';
+        const modeLabel = r.examMode === 'single' ? `Luyện Passage ${(r.singlePassageIdx || 0) + 1}` : 'Full 40 câu';
+        const cols = [
+            i + 1,
+            r.name,
+            r.className,
+            `Test ${String(r.testId).padStart(2, '0')}`,
+            modeLabel,
+            r.correctCount != null ? `${r.correctCount}/${r.totalQuestions}` : '',
+            `${r.accuracy}%`,
+            r.vstepScore.toFixed(1),
+            r.band,
+            r.partSummary || r.details,
+            wrongStr,
+            r.durationText || '',
+            r.tabSwitches,
+            r.submittedAt
+        ].map(v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`);
+        csvLines.push(cols.join(','));
+    });
+    const blob = new Blob(['\uFEFF' + csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Ket_Qua_Reading_Miss_Nguyet_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
 }

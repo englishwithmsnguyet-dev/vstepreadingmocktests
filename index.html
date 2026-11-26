@@ -12,7 +12,7 @@
     <!-- FontAwesome 6.4.0 -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <!-- Main Stylesheet -->
-    <link rel="stylesheet" href="styles.css?v=20261121_clean_passage_fix">
+    <link rel="stylesheet" href="styles.css?v=20261126_v44_teacher_results">
 </head>
 <body>
 
@@ -434,6 +434,12 @@
 
             <!-- Navigation Links -->
             <ul class="nav-links">
+                <li id="nav-item-teacher-results" class="hidden">
+                    <button class="nav-link-btn teacher-results-nav-btn" id="nav-btn-teacher-results" onclick="switchView('teacher-results')">
+                        <span class="tab-icon"><i class="fa-solid fa-chart-column"></i></span>
+                        <span class="tab-text">KẾT QUẢ HỌC VIÊN (GV)</span>
+                    </button>
+                </li>
                 <li>
                     <button class="nav-link-btn active" id="nav-btn-home" onclick="switchView('home')">
                         <span class="tab-icon"><i class="fa-solid fa-house"></i></span>
@@ -530,6 +536,9 @@
                     </h1>
                     <div id="vstep-user-badge-container" style="display: flex; justify-content: center; margin: 0 auto 18px;"></div>
                     <div style="display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 22px;">
+                        <button id="home-btn-teacher-results" class="primary-btn hidden" onclick="switchView('teacher-results')" style="background: linear-gradient(135deg, #d97706, #4f46e5); font-weight: 800; font-size: 0.95rem; padding: 12px 22px; border-radius: 12px; box-shadow: 0 6px 18px rgba(79, 70, 229, 0.38);">
+                            <i class="fa-solid fa-chart-column"></i> KẾT QUẢ HỌC VIÊN (GV)
+                        </button>
                         <button class="primary-btn" onclick="switchView('exam')" style="background: #10b981; font-weight: 800; font-size: 0.95rem; padding: 12px 22px; border-radius: 12px; box-shadow: 0 6px 16px rgba(16, 185, 129, 0.35);">
                             <i class="fa-solid fa-door-open"></i> VÀO PHÒNG THI (10 ĐỀ GỐC)
                         </button>
@@ -1127,6 +1136,9 @@
             <!-- VIEW 3: ACADEMIC RESULTS & EXPLANATION REPORT -->
             <section class="page-view hidden" id="view-results">
                 <div class="results-container">
+                    <!-- Teacher Reviewing Student Banner (Only visible when PTMN opens a student submission) -->
+                    <div id="teacher-reviewing-student-banner" class="hidden"></div>
+
                     <!-- Hero Scorecard -->
                     <div class="results-hero-card">
                         <div class="results-hero-icon"><i class="fa-solid fa-trophy"></i></div>
@@ -1388,7 +1400,118 @@
                     </div>
                 </div>
             </section>
+
+            <!-- VIEW 6: TEACHER RESULTS DASHBOARD (PTMN ONLY) -->
+            <section class="page-view hidden" id="view-teacher-results">
+                <div style="max-width: 1240px; margin: 0 auto;">
+                    <div class="teacher-hub-header">
+                        <div>
+                            <div style="font-size: 0.74rem; font-weight: 800; letter-spacing: 0.08em; opacity: 0.88; text-transform: uppercase; margin-bottom: 4px;">
+                                <i class="fa-solid fa-crown" style="color: #fbbf24; margin-right: 6px;"></i>
+                                CỔNG QUẢN LÝ GIÁO VIÊN (PTMN) • ĐỒNG BỘ TRỰC TIẾP FIREBASE
+                            </div>
+                            <h2 style="margin: 0; font-size: 1.45rem; font-weight: 900; color: #ffffff;">
+                                📊 Bảng Kết Quả Làm Bài Reading Của Học Viên
+                            </h2>
+                            <div id="teacher-hub-updated-text" style="font-size: 0.82rem; opacity: 0.9; margin-top: 4px;">
+                                Đang đồng bộ dữ liệu trực tuyến...
+                            </div>
+                        </div>
+                        <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                            <button class="secondary-btn" onclick="loadTeacherReadingResults()" style="background: rgba(255,255,255,0.16); color: #fff; border-color: rgba(255,255,255,0.35); padding: 9px 14px; font-size: 0.84rem; font-weight: 700;">
+                                <i id="teacher-hub-refresh-icon" class="fa-solid fa-rotate"></i> Làm mới
+                            </button>
+                            <button class="primary-btn" onclick="exportTeacherReadingCSV()" style="background: #10b981; border: none; padding: 9px 14px; font-size: 0.84rem; font-weight: 800;">
+                                <i class="fa-solid fa-file-excel"></i> Xuất Excel (.CSV)
+                            </button>
+                            <button class="secondary-btn" onclick="switchView('home')" style="background: rgba(255,255,255,0.92); color: #1e1b4b; border: none; padding: 9px 14px; font-size: 0.84rem; font-weight: 800;">
+                                <i class="fa-solid fa-arrow-left"></i> Về Trang Chủ
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="teacher-hub-kpi-grid" id="teacher-hub-kpi-grid">
+                        <div class="teacher-kpi-card">
+                            <span class="teacher-kpi-label"><i class="fa-solid fa-clipboard-check" style="color: #4f46e5;"></i> Tổng lượt nộp bài</span>
+                            <span class="teacher-kpi-val" id="teacher-kpi-total">0</span>
+                            <span class="teacher-kpi-sub" id="teacher-kpi-total-sub">Đang tải...</span>
+                        </div>
+                        <div class="teacher-kpi-card">
+                            <span class="teacher-kpi-label"><i class="fa-solid fa-user-graduate" style="color: #0891b2;"></i> Học viên đã nộp</span>
+                            <span class="teacher-kpi-val" id="teacher-kpi-students">0</span>
+                            <span class="teacher-kpi-sub" id="teacher-kpi-classes-sub">0 lớp có dữ liệu</span>
+                        </div>
+                        <div class="teacher-kpi-card">
+                            <span class="teacher-kpi-label"><i class="fa-solid fa-award" style="color: #059669;"></i> Điểm trung bình</span>
+                            <span class="teacher-kpi-val" id="teacher-kpi-avg">0.0 <span style="font-size: 0.85rem; font-weight: 700; color: #64748b;">/10</span></span>
+                            <span class="teacher-kpi-sub" id="teacher-kpi-pass-sub">Đạt B2+ (≥26/40): 0 lượt</span>
+                        </div>
+                        <div class="teacher-kpi-card">
+                            <span class="teacher-kpi-label"><i class="fa-solid fa-shield-halved" style="color: #dc2626;"></i> Cảnh báo rời tab</span>
+                            <span class="teacher-kpi-val" id="teacher-kpi-warn" style="color: #059669;">0</span>
+                            <span class="teacher-kpi-sub">Lượt thi có rời khỏi màn hình thi</span>
+                        </div>
+                    </div>
+
+                    <div class="teacher-filter-bar">
+                        <input type="text" id="teacher-filter-search" class="teacher-filter-input" placeholder="🔍 Tìm theo tên học viên, lớp hoặc số đề..." oninput="renderTeacherReadingResults()">
+                        <select id="teacher-filter-class" class="teacher-filter-select" onchange="renderTeacherReadingResults()">
+                            <option value="ALL">Tất cả các lớp (0)</option>
+                        </select>
+                        <select id="teacher-filter-test" class="teacher-filter-select" onchange="renderTeacherReadingResults()">
+                            <option value="ALL">Tất cả các đề thi</option>
+                        </select>
+                        <select id="teacher-filter-level" class="teacher-filter-select" onchange="renderTeacherReadingResults()">
+                            <option value="ALL">Tất cả kết quả</option>
+                            <option value="C1">Đạt C1 (≥ 35/40)</option>
+                            <option value="B2">Đạt B2 (26 – 34/40)</option>
+                            <option value="B1">Đạt B1 (20 – 25/40)</option>
+                            <option value="LOW">Chưa đạt B1 (&lt; 20/40)</option>
+                            <option value="WARN">⚠️ Có cảnh báo rời tab</option>
+                        </select>
+                        <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; font-weight: 700; cursor: pointer; color: var(--text-color); padding: 0 4px;">
+                            <input type="checkbox" id="teacher-filter-hide-gv" onchange="renderTeacherReadingResults()">
+                            Ẩn lượt test của GV (PTMN)
+                        </label>
+                    </div>
+
+                    <div class="teacher-table-card">
+                        <div id="teacher-hub-error" class="hidden" style="padding: 14px 20px; color: #b91c1c; background: #fef2f2; font-weight: 700;"></div>
+                        <div class="teacher-table-scroll">
+                            <table class="teacher-results-table">
+                                <thead>
+                                    <tr>
+                                        <th>#</th>
+                                        <th>Học viên &amp; Lớp</th>
+                                        <th>Đề thi</th>
+                                        <th>Điểm &amp; Xếp loại</th>
+                                        <th>Chi tiết 4 Bài Đọc</th>
+                                        <th>Câu sai chi tiết</th>
+                                        <th>Thời gian</th>
+                                        <th>Trung thực</th>
+                                        <th>Nộp lúc</th>
+                                        <th>Thao tác</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="teacher-results-tbody">
+                                    <tr>
+                                        <td colspan="10" style="text-align: center; padding: 36px; color: var(--text-muted); font-weight: 700;">
+                                            <i class="fa-solid fa-spinner fa-spin" style="margin-right: 8px;"></i>
+                                            Đang tải bảng kết quả từ Firebase...
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </section>
         </main>
+    </div>
+
+    <!-- Teacher Student Official Report Modal -->
+    <div id="teacher-student-report-modal" class="teacher-report-modal-overlay hidden" onclick="if (event.target === this) closeTeacherStudentReportModal();">
+        <div class="teacher-report-modal-card" id="teacher-student-report-content"></div>
     </div>
 
     <!-- Studio Neural Audio Manifest -->
@@ -1405,9 +1528,9 @@
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
     <!-- Room Proctoring -->
     <script>window.VSTEP_ROOM_SKILL = 'reading';</script>
-    <script src="exam_room.js?v=20261119_01"></script>
+    <script src="exam_room.js?v=20261126_v44_teacher_results"></script>
 
     <!-- Application Logic Script -->
-    <script src="app.js?v=20261121_clean_passage_fix"></script>
+    <script src="app.js?v=20261126_v44_teacher_results"></script>
 </body>
 </html>

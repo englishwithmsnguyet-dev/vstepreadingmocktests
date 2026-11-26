@@ -1154,6 +1154,82 @@
         refreshUI() {
             renderTeacherBar();
             applyRoomState();
+        },
+
+        recordTestCompletion(skillKey, testNum, meta = {}) {
+            const sk = skillKey || currentSkillKey || "reading";
+            const tNum = parseInt(testNum, 10);
+            if (isNaN(tNum) || tNum <= 0) return;
+
+            const normPart = (str) => String(str || "")
+                .trim()
+                .toLowerCase()
+                .normalize("NFD")
+                .replace(/[\u0300-\u036f]/g, "")
+                .replace(/đ/g, "d")
+                .replace(/[^a-z0-9]+/g, "_")
+                .replace(/^_+|_+$/g, "");
+
+            const sName = (meta && meta.name) || sessionStorage.getItem("vstep_student_name") || localStorage.getItem("vstep_student_name") || "Học viên";
+            const sClass = (meta && meta.className) || sessionStorage.getItem("vstep_student_class") || localStorage.getItem("vstep_student_class") || "";
+            const nKey = normPart(sName);
+            const cKey = normPart(sClass);
+            const studentKey = nKey ? (cKey ? `${cKey}__${nKey}` : nKey) : "guest";
+            if (!studentKey || studentKey === "guest") return;
+
+            const now = Date.now();
+            const payload = Object.assign({
+                completed: true,
+                name: sName,
+                className: sClass,
+                testId: tNum,
+                details: (meta && meta.details) || "",
+                updatedAt: now
+            }, meta && typeof meta === "object" ? {
+                testCode: meta.testCode || undefined,
+                testTitle: meta.testTitle || undefined,
+                examMode: meta.examMode || undefined,
+                singlePassageIdx: typeof meta.singlePassageIdx === "number" ? meta.singlePassageIdx : undefined,
+                correctCount: typeof meta.correctCount === "number" ? meta.correctCount : undefined,
+                totalQuestions: typeof meta.totalQuestions === "number" ? meta.totalQuestions : undefined,
+                answeredCount: typeof meta.answeredCount === "number" ? meta.answeredCount : undefined,
+                accuracy: typeof meta.accuracy === "number" ? meta.accuracy : undefined,
+                vstepScore: typeof meta.vstepScore === "number" ? meta.vstepScore : undefined,
+                band: meta.band || undefined,
+                partSummary: meta.partSummary || undefined,
+                passageScores: Array.isArray(meta.passageScores) ? meta.passageScores : undefined,
+                wrongQuestions: Array.isArray(meta.wrongQuestions) ? meta.wrongQuestions : undefined,
+                answers: (meta.answers && typeof meta.answers === "object") ? meta.answers : undefined,
+                elapsedSeconds: typeof meta.elapsedSeconds === "number" ? meta.elapsedSeconds : undefined,
+                durationText: meta.durationText || undefined,
+                submittedAt: meta.submittedAt || undefined,
+                tabSwitches: typeof meta.tabSwitches === "number" ? meta.tabSwitches : undefined
+            } : {});
+            Object.keys(payload).forEach(k => { if (payload[k] === undefined) delete payload[k]; });
+
+            if (rtdb) {
+                rtdb.ref(`student_progress/${studentKey}/${sk}/${tNum}`).set(payload).catch(() => {});
+            }
+            fetch(`${RTDB_BASE}/student_progress/${studentKey}/${sk}/${tNum}.json`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            }).catch(() => {});
+
+            if (sk === "reading") {
+                const attemptId = `${now}_${studentKey}_t${tNum}`;
+                const attemptRecord = Object.assign({
+                    attemptId,
+                    studentKey,
+                    testId: tNum,
+                    skill: sk
+                }, payload);
+                fetch(`${RTDB_BASE}/reading_submissions/${attemptId}.json`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(attemptRecord)
+                }).catch(() => {});
+            }
         }
     };
 
