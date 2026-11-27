@@ -550,8 +550,8 @@ function sendToGoogleForm(payloadText) {
     });
 }
 
-// Cheating Monitor (Chỉ cảnh báo khi THỰC SỰ chuyển Tab hoặc qua màn hình/ứng dụng khác)
-let _cheatBlurTimeout = null;
+// Cheating Monitor (Chỉ cảnh báo khi THỰC SỰ ẩn tab / rời phòng thi liên tục >= 2 giây; không báo oan do thông báo/blur/hộp thoại)
+let _cheatHiddenTimeout = null;
 let _hasLeftExamContext = false;
 let _leaveExamReason = '';
 
@@ -559,64 +559,32 @@ function initCheatingDetector() {
     if (window._cheatDetectorInitialized) return;
     window._cheatDetectorInitialized = true;
 
-    // 1. Chuyển Tab hoặc Thu nhỏ trình duyệt (Visibility Change)
+    // Chỉ theo dõi visibilitychange thực sự (document.hidden >= 2000ms) để loại bỏ hoàn toàn báo giả từ window.blur / thông báo / confirm()
     document.addEventListener('visibilitychange', () => {
-        if (state.currentView !== 'cbt' || !state.activeExam.test || state.activeExam.isSubmitted) return;
-
-        if (document.hidden) {
-            // Học viên thực sự chuyển sang tab khác hoặc thu nhỏ cửa sổ
-            _hasLeftExamContext = true;
-            _leaveExamReason = 'chuyển sang tab khác của trình duyệt hoặc thu nhỏ cửa sổ';
-        } else {
-            // Khi học viên nhấp quay trở lại tab bài thi
-            if (_hasLeftExamContext) {
-                _hasLeftExamContext = false;
-                triggerCheatWarning(_leaveExamReason || 'chuyển sang tab khác');
-            }
-        }
-    });
-
-    // 2. Chuyển qua màn hình khác hoặc mở ứng dụng khác (Window Blur)
-    window.addEventListener('blur', () => {
-        if (state.currentView !== 'cbt' || !state.activeExam.test || state.activeExam.isSubmitted) return;
-        
-        // Không kích hoạt nếu modal cảnh báo đã đang hiển thị
-        const modal = document.getElementById('cheat-warning-modal');
-        if (modal && !modal.classList.contains('hidden')) return;
-
-        if (_cheatBlurTimeout) clearTimeout(_cheatBlurTimeout);
-
-        // Bộ lọc thời gian 2000ms:
-        // Nếu học viên chỉ vô tình click chuột trong trang, cuộn trang, thanh cuộn,
-        // hoặc hệ điều hành hiện thông báo chớp nhoáng (< 2 giây) -> sẽ bị hủy bỏ ngay khi lấy lại focus.
-        // Chỉ khi học viên THỰC SỰ chuyển qua màn hình khác/ứng dụng khác kéo dài >= 2 giây mới ghi nhận!
-        _cheatBlurTimeout = setTimeout(() => {
-            if (state.currentView === 'cbt' && state.activeExam.test && !state.activeExam.isSubmitted) {
-                if (!document.hasFocus() || document.hidden) {
-                    _hasLeftExamContext = true;
-                    _leaveExamReason = 'rời khỏi cửa sổ phòng thi sang màn hình hoặc ứng dụng khác';
-                }
-            }
-        }, 2000);
-    });
-
-    // 3. Khi học viên quay trở lại cửa sổ phòng thi (Window Focus)
-    window.addEventListener('focus', () => {
-        // Hủy bỏ timer nếu mất tiêu điểm chỉ là chớp nhoáng (< 2s)
-        if (_cheatBlurTimeout) {
-            clearTimeout(_cheatBlurTimeout);
-            _cheatBlurTimeout = null;
-        }
-
+        if (typeof isCurrentUserTeacher === 'function' && isCurrentUserTeacher()) return;
         if (state.currentView !== 'cbt' || !state.activeExam.test || state.activeExam.isSubmitted) {
+            if (_cheatHiddenTimeout) { clearTimeout(_cheatHiddenTimeout); _cheatHiddenTimeout = null; }
             _hasLeftExamContext = false;
             return;
         }
 
-        // Nếu học viên đã thực sự rời phòng thi trước đó (>= 2s)
-        if (_hasLeftExamContext) {
-            _hasLeftExamContext = false;
-            triggerCheatWarning(_leaveExamReason || 'rời khỏi màn hình làm bài');
+        if (document.hidden) {
+            if (_cheatHiddenTimeout) clearTimeout(_cheatHiddenTimeout);
+            _cheatHiddenTimeout = setTimeout(() => {
+                if (document.hidden && state.currentView === 'cbt' && state.activeExam.test && !state.activeExam.isSubmitted) {
+                    _hasLeftExamContext = true;
+                    _leaveExamReason = 'chuyển sang tab khác hoặc rời khỏi màn hình phòng thi';
+                }
+            }, 2000);
+        } else {
+            if (_cheatHiddenTimeout) {
+                clearTimeout(_cheatHiddenTimeout);
+                _cheatHiddenTimeout = null;
+            }
+            if (_hasLeftExamContext) {
+                _hasLeftExamContext = false;
+                triggerCheatWarning(_leaveExamReason || 'chuyển sang tab khác');
+            }
         }
     });
 }
