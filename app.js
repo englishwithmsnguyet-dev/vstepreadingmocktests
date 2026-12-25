@@ -1020,8 +1020,42 @@ function updateHeaderStudentUI(name = state.student.name, sClass = state.student
 }
 
 // Kiểm tra khóa đề thi theo lớp học (Lớp B212 mở TEST 01, các đề 02 - 10 khóa)
+function _getCachedRmTests(cls) {
+    try {
+        const raw = JSON.parse(localStorage.getItem('vstep_remote_unlock_vstepreadingmocktests_v1') || 'null');
+        if (raw && raw.classCode === String(cls || '').toUpperCase().trim() && raw.cfg && Array.isArray(raw.cfg.tests)) return raw.cfg.tests;
+    } catch (_) {}
+    return null;
+}
+async function refreshRemoteRmUnlock() {
+    if (window._rmUnlockInFlight) return;
+    let sso = null;
+    try { sso = JSON.parse(localStorage.getItem('vstep_elearning_sso_v1') || 'null'); } catch (_) {}
+    if (!sso || sso.isTeacher || sso.isDemo || !sso.classCode || !sso.classPassword || !sso.studentName || !sso.email) return;
+    const cls = String(sso.classCode).toUpperCase().trim();
+    const apiUrl = 'https://script.google.com/macros/s/AKfycbyV8efK2p2EuHl24OVW3njDJfAl12OOsArvvxgXVX0du1aM1_EbmtkUrkac9d9uZLmL/exec';
+    window._rmUnlockInFlight = true;
+    try {
+        const resp = await fetch(`${apiUrl}?action=student_profile&classCode=${encodeURIComponent(sso.classCode)}&classPassword=${encodeURIComponent(sso.classPassword)}&studentName=${encodeURIComponent(sso.studentName)}&email=${encodeURIComponent(sso.email)}&_t=${Date.now()}`, { cache: 'no-store' });
+        const res = await resp.json();
+        const rec = res && res.ok && Array.isArray(res.assignments) && res.assignments.find(a => a && a.siteId === '__UNLOCK_CFG__' && a.siteName === 'vstepreadingmocktests');
+        if (rec && rec.instructions) {
+            const cfg = JSON.parse(rec.instructions);
+            if (cfg && Array.isArray(cfg.tests)) {
+                const prev = JSON.stringify(_getCachedRmTests(cls));
+                localStorage.setItem('vstep_remote_unlock_vstepreadingmocktests_v1', JSON.stringify({ classCode: cls, cfg, updatedAt: Date.now() }));
+                if (prev !== JSON.stringify(cfg.tests) && typeof syncClassAccessRestrictions === 'function') syncClassAccessRestrictions();
+            }
+        }
+    } catch (_) {} finally { window._rmUnlockInFlight = false; }
+}
+setTimeout(refreshRemoteRmUnlock, 800);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshRemoteRmUnlock(); });
+
 function isTestLocked(testNum) {
     if (state.student.isTeacher || state.student.class === 'GV') return false;
+    const remoteTests = _getCachedRmTests(state.student.class);
+    if (Array.isArray(remoteTests)) return !remoteTests.map(Number).includes(Number(testNum));
     if (state.student.class === 'B212') {
         return Number(testNum) !== 1;
     }
